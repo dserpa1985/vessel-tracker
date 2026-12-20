@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vessel Tracker — Morgan City</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #map { flex: 1; }
+  #side { width: 330px; overflow-y: auto; border-left: 1px solid #ddd; padding: 10px; box-sizing: border-box; font-size: 13px; }
+  h2 { font-size: 15px; margin: 6px 0; }
+  .status { font-size: 12px; color: #555; margin-bottom: 8px; }
+  .row { padding: 6px; border-bottom: 1px solid #eee; cursor: pointer; }
+  .row.alert { background: #fde8e8; border-left: 4px solid #d32f2f; }
+  .row.ok { border-left: 4px solid #2e7d32; }
+  .badge { font-weight: 700; font-size: 11px; padding: 1px 5px; border-radius: 3px; color: #fff; }
+  .badge.ALERT { background: #d32f2f; } .badge.OK { background: #2e7d32; }
+  .reasons { color: #b71c1c; font-size: 12px; }
+  .vlabel { background: rgba(255,255,255,.85); border: 0; box-shadow: none; font-size: 11px; font-weight: 600; padding: 0 3px; }
+  .vlabel.alert { color: #b71c1c; }
+  #alerts .row { cursor: default; }
+  @media (max-width: 700px) { #wrap { flex-direction: column; } #side { width: 100%; height: 40%; } }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="map"></div>
+  <div id="side">
+    <h2>Vessels</h2>
+    <div class="status" id="status">Connecting…</div>
+    <div id="list"></div>
+    <h2>Recent alerts</h2>
+    <div id="alerts"></div>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const map = L.map('map').setView([29.6993, -91.2068], 11);  // Morgan City, LA
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 18, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+const vessels = {};   // vessel_id -> {data, marker, trail}
+const alerts = [];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const label = d => d.name ? `${d.name}` : d.vessel_id;
+
+function style(d) {
+  const alert = d.status === 'ALERT';
+  return { radius: alert ? 9 : 6, color: alert ? '#d32f2f' : '#1565c0', weight: alert ? 3 : 2,
+           fillColor: alert ? '#ff5252' : '#42a5f5', fillOpacity: 0.85 };
+}
+function popup(d) {
+  return `<b>${esc(label(d))}</b><br>${esc(d.vessel_id)} · ${esc(d.source)}<br>` +
+    `Speed: ${d.speed_knots ?? '—'} kn · Heading: ${d.heading_deg ?? '—'}°<br>` +
+    `<span class="badge ${d.status}">${d.status}</span> ${esc((d.reasons||[]).join('; '))}<br>` +
+    `<small>${esc(d.timestamp)}</small>`;
+}
+function upsert(d) {
+  let v = vessels[d.vessel_id];
+  const ll = [d.latitude, d.longitude];
+  if (!d.name && v && v.data.name) d.name = v.data.name;
+  if (!v) {
+    const marker = L.circleMarker(ll, style(d)).addTo(map);
+    marker.bindTooltip(esc(label(d)), {permanent: true, direction: 'right', offset: [8, 0], className: 'vlabel'});
+    const trail = L.polyline([ll], {color: '#1565c0', weight: 1.5, opacity: 0.5}).addTo(map);
+    v = vessels[d.vessel_id] = {data: d, marker, trail};
+  } else {
+    v.marker.setLatLng(ll).setStyle(style(d));
+    v.marker.setTooltipContent(esc(label(d)));
+    const pts = v.trail.getLatLngs(); pts.push(L.latLng(ll)); if (pts.length > 60) pts.shift(); v.trail.setLatLngs(pts);
+    v.data = d;
+  }
+  const tt = v.marker.getTooltip(); if (tt && tt.getElement()) tt.getElement().classList.toggle('alert', d.status === 'ALERT');
+  v.marker.bindPopup(popup(d));
+  if (d.status === 'ALERT') v.marker.bringToFront();
+}
+function addAlert(d) {
+  if (d.status !== 'ALERT') return;
+  alerts.unshift(d); if (alerts.length > 50) alerts.pop();
+}
+function render() {
+  const list = Object.values(vessels).map(v => v.data)
+    .sort((a, b) => (b.status === 'ALERT') - (a.status === 'ALERT') || label(a).localeCompare(label(b)));
+  document.getElementById('list').innerHTML = list.map(d =>
+    `<div class="row ${d.status === 'ALERT' ? 'alert' : 'ok'}" data-id="${esc(d.vessel_id)}">
+      <span class="badge ${d.status}">${d.status}</span> <b>${esc(label(d))}</b><br>
+      ${d.speed_knots ?? '—'} kn · ${d.heading_deg ?? '—'}° · ${esc(d.source)}
+      ${d.reasons && d.reasons.length ? `<div class="reasons">${esc(d.reasons.join('; '))}</div>` : ''}</div>`).join('')
+    || '<i>No vessels yet.</i>';
+  document.getElementById('alerts').innerHTML = alerts.slice(0, 25).map(d =>
+    `<div class="row alert"><b>${esc(label(d))}</b> <small>${esc(d.timestamp)}</small>
+     <div class="reasons">${esc(d.reasons.join('; '))}</div></div>`).join('') || '<i>None.</i>';
+}
+document.getElementById('list').addEventListener('click', e => {
+  const row = e.target.closest('.row'); if (!row) return;
+  const v = vessels[row.dataset.id]; if (v) { map.setView(v.marker.getLatLng(), Math.max(map.getZoom(), 13)); v.marker.openPopup(); }
+});
+
+async function load() {
+  const [vs, hist, health] = await Promise.all([
+    fetch('/api/vessels').then(r => r.json()),
+    fetch('/api/telemetry?limit=200').then(r => r.json()),
+    fetch('/health').then(r => r.json()),
+  ]);
+  hist.filter(d => d.status === 'ALERT').slice(0, 50).forEach(d => alerts.push(d));  // newest first
+  vs.forEach(upsert); render();
+  setStatus(`Source: ${health.data_source}`);
+}
+let statusBase = '';
+function setStatus(s, live) { if (s) statusBase = s; document.getElementById('status').textContent = `${statusBase} · ${live ? 'live' : 'reconnecting…'}`; }
+
+let delay = 1000;
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { delay = 1000; setStatus(null, true); };
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'telemetry') { upsert(msg.data); addAlert(msg.data); render(); }
+    else if (msg.type === 'vessel' && vessels[msg.data.vessel_id]) {
+      vessels[msg.data.vessel_id].data.name = msg.data.name; upsert(vessels[msg.data.vessel_id].data); render();
+    }
+  };
+  ws.onclose = () => { setStatus(null, false); setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); };
+}
+load().catch(err => setStatus('Load failed: ' + err)).finally(connect);
+</script>
+</body>
+</html>
